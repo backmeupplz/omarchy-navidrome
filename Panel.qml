@@ -71,7 +71,6 @@ Panel {
 
   function move(d) { cursor = Math.max(0, Math.min(rows.length - 1, cursor + d)) }
 
-  function connect() { nd.login(serverField.text, userField.text, passField.text) }
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
@@ -95,7 +94,7 @@ Panel {
     owner: root
     bar: root.bar
     open: root.opened
-    focusTarget: !root.configured ? (serverField.text ? passField : serverField) : keys
+    focusTarget: !root.configured && login.item ? login.item.firstEmpty : keys
     contentWidth: panel.fittedContentWidth(Style.space(440))
     contentHeight: root.configured ? panel.fittedContentHeight(Style.space(640)) : panel.fittedContentHeight(login.implicitHeight)
 
@@ -120,7 +119,7 @@ Panel {
         else if ((e.key === Qt.Key_Left || e.key === Qt.Key_Backspace || t === "h") && root.openAlbum) root.back()
         else if (e.key === Qt.Key_Space) root.toggleRow(root.cursor)
         else if (e.key === Qt.Key_Tab || e.key === Qt.Key_Backtab) root.switchPanel(e.key === Qt.Key_Backtab ? -1 : 1)
-        else if (t === "/" && !root.openAlbum) search.forceActiveFocus()
+        else if (t === "/" && search.item) search.item.forceActiveFocus()
         else if (t === "s") root.nd.startShuffle()
         else if (t === "f") root.nd.startLofi(root.nd.lofiVibe)
         else if (t === "p") root.nd.togglePause()
@@ -133,60 +132,69 @@ Panel {
 
       // --- sign in ---------------------------------------------------------
 
-      ColumnLayout {
+      // Editable fields exist only while they're on screen (Loader), so a closed or signed-in panel holds no
+      // native text input for a foreign clipboard offer to be read into.
+      Loader {
         id: login
-        visible: !root.configured
+        active: root.opened && !root.configured
         width: parent.width
-        spacing: Style.space(8)
+        sourceComponent: ColumnLayout {
+          id: form
+          readonly property Item firstEmpty: serverField.text ? passField : serverField
+          spacing: Style.space(8)
+          Component.onCompleted: firstEmpty.forceActiveFocus()
 
-        PanelHero {
-          Layout.fillWidth: true
-          title: "Navidrome"
-          meta: root.nd && root.nd.error ? root.nd.error : "Connect to your server"
-          foreground: root.foreground
-          fontFamily: root.fontFamily
-          iconComponent: Component {
-            Text { textFormat: Text.PlainText; text: root.glyph; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.display }
+          PanelHero {
+            Layout.fillWidth: true
+            title: "Navidrome"
+            meta: root.nd && root.nd.error ? root.nd.error : "Connect to your server"
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            iconComponent: Component {
+              Text { textFormat: Text.PlainText; text: root.glyph; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.display }
+            }
           }
-        }
 
-        TextField {
-          id: serverField
-          Layout.fillWidth: true
-          placeholderText: "https://music.example.com"
-          text: root.nd ? root.nd.server : ""
-          foreground: root.foreground
-          onAccepted: userField.forceActiveFocus()
-          Keys.onEscapePressed: root.close()
-        }
+          TextField {
+            id: serverField
+            Layout.fillWidth: true
+            placeholderText: "https://music.example.com"
+            text: root.nd ? root.nd.server : ""
+            foreground: root.foreground
+            onAccepted: userField.forceActiveFocus()
+            Keys.onEscapePressed: root.close()
+          }
 
-        TextField {
-          id: userField
-          Layout.fillWidth: true
-          placeholderText: "Username"
-          text: root.nd ? root.nd.user : ""
-          foreground: root.foreground
-          onAccepted: passField.forceActiveFocus()
-          Keys.onEscapePressed: root.close()
-        }
+          TextField {
+            id: userField
+            Layout.fillWidth: true
+            placeholderText: "Username"
+            text: root.nd ? root.nd.user : ""
+            foreground: root.foreground
+            onAccepted: passField.forceActiveFocus()
+            Keys.onEscapePressed: root.close()
+          }
 
-        TextField {
-          id: passField
-          Layout.fillWidth: true
-          placeholderText: "Password"
-          password: true
-          foreground: root.foreground
-          onAccepted: root.connect()
-          Keys.onEscapePressed: root.close()
-        }
+          TextField {
+            id: passField
+            Layout.fillWidth: true
+            placeholderText: "Password"
+            password: true
+            foreground: root.foreground
+            onAccepted: form.connect()
+            Keys.onEscapePressed: root.close()
+          }
 
-        Button {
-          Layout.alignment: Qt.AlignRight
-          text: root.nd && root.nd.loading ? "Connecting…" : "Connect"
-          bordered: true
-          foreground: root.foreground
-          enabled: serverField.text !== "" && userField.text !== "" && passField.text !== ""
-          onClicked: root.connect()
+          Button {
+            Layout.alignment: Qt.AlignRight
+            text: root.nd && root.nd.loading ? "Connecting…" : "Connect"
+            bordered: true
+            foreground: root.foreground
+            enabled: serverField.text !== "" && userField.text !== "" && passField.text !== ""
+            onClicked: form.connect()
+          }
+
+          function connect() { root.nd.login(serverField.text, userField.text, passField.text) }
         }
       }
 
@@ -283,16 +291,20 @@ Panel {
           visible: !root.openAlbum
           spacing: Style.space(8)
 
-          TextField {
+          Loader {
             id: search
             Layout.fillWidth: true
-            placeholderText: "Search albums and artists  ( / )"
-            foreground: root.foreground
-            onTextChanged: root.query = text
-            Keys.onReturnPressed: keys.forceActiveFocus()
-            Keys.onEnterPressed: keys.forceActiveFocus()
-            Keys.onDownPressed: keys.forceActiveFocus()
-            Keys.onEscapePressed: text ? text = "" : keys.forceActiveFocus()
+            active: root.opened && root.configured && !root.openAlbum
+            sourceComponent: TextField {
+              placeholderText: "Search albums and artists  ( / )"
+              foreground: root.foreground
+              Component.onCompleted: text = root.query
+              onTextChanged: root.query = text
+              Keys.onReturnPressed: keys.forceActiveFocus()
+              Keys.onEnterPressed: keys.forceActiveFocus()
+              Keys.onDownPressed: keys.forceActiveFocus()
+              Keys.onEscapePressed: text ? text = "" : keys.forceActiveFocus()
+            }
           }
 
           Button {

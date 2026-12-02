@@ -1,0 +1,53 @@
+# Rebuilds the bundled lofi/lofi from lofi/src on a GitHub-hosted runner, checks it is byte for byte the
+# committed binary and matches lofi/SHA256SUMS, then attests its build provenance for this commit:
+#   gh attestation verify lofi/lofi --repo backmeupplz/omarchy-navidrome
+name: lofi
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Build from source (toolchain pinned by lofi/rust-toolchain.toml)
+        working-directory: lofi
+        env:
+          CARGO_INCREMENTAL: "0"
+          SOURCE_DATE_EPOCH: "1700000000"
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$GITHUB_WORKSPACE=/src"
+          rustup show active-toolchain
+          cargo test --release --locked --target x86_64-unknown-linux-musl
+          cargo build --release --locked --target x86_64-unknown-linux-musl
+          mkdir -p ../dist
+          install -m755 target/x86_64-unknown-linux-musl/release/lofi ../dist/lofi
+          (cd ../dist && sha256sum lofi > SHA256SUMS && cat SHA256SUMS)
+          file ../dist/lofi
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lofi
+          path: dist/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Committed binary is exactly the CI build
+        run: |
+          cmp lofi/lofi dist/lofi
+          diff -u lofi/SHA256SUMS dist/SHA256SUMS
+          (cd lofi && sha256sum -c SHA256SUMS)
+
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: lofi/lofi

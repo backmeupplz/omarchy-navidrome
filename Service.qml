@@ -82,29 +82,66 @@ Item {
   }
 
   // post sends the params as a form body, for song lists too long for a URL.
+  // Every call runs in its own curl, so the server can't hold or flood the shell: curl stops a response at
+  // maxResponse bytes and the whole request after requestSeconds. The URL and body carry the token, so they
+  // reach curl on stdin as its config, never on its command line.
+  readonly property int maxResponse: 16 * 1024 * 1024
+  readonly property int requestSeconds: 30
+
+  function curlConfig(key, value) { return key + ' = "' + String(value).replace(/[\r\n]/g, "").replace(/[\\"]/g, "\\$&") + '"\n' }
+
   function api(method, params, done, post) {
-    var xhr = new XMLHttpRequest()
-    xhr.onreadystatechange = function() {
-      if (xhr.readyState !== XMLHttpRequest.DONE) return
+    var config = post ? curlConfig("url", server + "/rest/" + method) + curlConfig("data-raw", query(params)) : curlConfig("url", url(method, params))
+    request.createObject(root, { config: config, done: function(text) {
       var r = null
-      try { r = JSON.parse(xhr.responseText)["subsonic-response"] } catch (e) {}
+      try { r = JSON.parse(text)["subsonic-response"] } catch (e) {}
       if (r && r.status === "ok") {
         root.error = ""
         done(r)
       } else {
-        root.error = r && r.error ? r.error.message : "Can't reach " + root.server
+        root.error = r && r.error ? clip(r.error.message, 200) : "Can't reach " + root.server
         done(null)
       }
-    }
-    if (post) {
-      xhr.open("POST", server + "/rest/" + method)
-      xhr.setRequestHeader("Content-Type", "application/x-www-form-urlencoded")
-      xhr.send(query(params))
-    } else {
-      xhr.open("GET", url(method, params))
-      xhr.send()
+    } })
+  }
+
+  Component {
+    id: request
+    Process {
+      id: req
+      property string config: ""
+      property var done: null
+      property var out: undefined
+      property bool ended: false
+      function check() {
+        if (out === undefined || !ended) return
+        var f = done, t = out
+        done = null
+        out = ""
+        req.destroy()
+        if (f) f(t)
+      }
+      running: true
+      stdinEnabled: true
+      command: ["curl", "-q", "--silent", "--proto", "=http,https", "--connect-timeout", "10",
+        "--max-time", String(root.requestSeconds), "--max-filesize", String(root.maxResponse), "--config", "-"]
+      onStarted: { write(config); stdinEnabled = false }
+      onExited: { ended = true; check() }
+      stdout: StdioCollector {
+        waitForEnd: true
+        onStreamFinished: { req.out = text; req.check() }
+      }
     }
   }
+
+  // Caps on what the shell keeps from the server: library size and the length of each stored string.
+  readonly property int maxAlbums: 50000
+  readonly property int maxSongs: 200000
+  readonly property int maxAlbumSongs: 1000
+  readonly property int maxCachedAlbums: 200
+
+  function clip(s, n) { return String(s === undefined || s === null ? "" : s).slice(0, n || 300) }
+  function okId(id) { return (typeof id === "string" || typeof id === "number") && String(id).length > 0 && String(id).length <= 128 }
 
   function login(server, user, password) {
     server = server.trim().replace(/\/+$/, "")
@@ -142,11 +179,12 @@ Item {
       api("getAlbumList2", { type: "alphabeticalByArtist", size: 500, offset: offset }, function(r) {
         if (!r) { loading = false; return }
         var list = (r.albumList2 && r.albumList2.album) || []
-        for (var i = 0; i < list.length; i++) {
+        for (var i = 0; i < list.length && acc.length < root.maxAlbums; i++) {
           var a = list[i]
-          acc.push({ id: a.id, name: a.name || "", artist: a.artist || "", year: a.year || 0, songCount: a.songCount || 0, coverArt: a.coverArt || "" })
+          if (!okId(a.id)) continue
+          acc.push({ id: String(a.id), name: clip(a.name), artist: clip(a.artist), year: Number(a.year) || 0, songCount: Math.max(0, Number(a.songCount) || 0), coverArt: okId(a.coverArt) ? String(a.coverArt) : "" })
         }
-        if (list.length === 500) page(offset + 500)
+        if (list.length === 500 && offset + 500 < root.maxAlbums) page(offset + 500)
         else { albums = acc; loading = false; loadTracks() }
       })
     }
@@ -162,11 +200,11 @@ Item {
         var list = (r.searchResult3 && r.searchResult3.song) || []
         for (var i = 0; i < list.length; i++) {
           var s = list[i]
-          if (!s.albumId) continue
-          ;(acc[s.albumId] = acc[s.albumId] || []).push([(s.discNumber || 1) * 10000 + (s.track || 0), s.id])
+          if (!okId(s.albumId) || !okId(s.id) || n >= root.maxSongs) continue
+          ;(acc[s.albumId] = acc[s.albumId] || []).push([(Number(s.discNumber) || 1) * 10000 + (Number(s.track) || 0), String(s.id)])
           n++
         }
-        if (list.length === 500) return page(offset + 500)
+        if (list.length === 500 && offset + 500 < root.maxSongs) return page(offset + 500)
         var ids = {}
         for (var a in acc) ids[a] = acc[a].sort(function(x, y) { return x[0] - y[0] }).map(function(x) { return x[1] })
         albumTracks = ids
@@ -233,8 +271,15 @@ Item {
     if (albumSongs[albumId]) return done(albumSongs[albumId])
     api("getAlbum", { id: albumId }, function(r) {
       if (!r) return done([])
-      albumSongs[albumId] = r.album.song || []
-      done(albumSongs[albumId])
+      var list = [], raw = (r.album && r.album.song) || []
+      for (var i = 0; i < raw.length && list.length < root.maxAlbumSongs; i++) {
+        var s = raw[i]
+        if (okId(s.id)) list.push({ id: String(s.id), title: clip(s.title), artist: clip(s.artist), album: clip(s.album), albumId: okId(s.albumId) ? String(s.albumId) : "",
+          track: Number(s.track) || 0, duration: Number(s.duration) || 0, coverArt: okId(s.coverArt) ? String(s.coverArt) : "" })
+      }
+      if (Object.keys(albumSongs).length >= root.maxCachedAlbums) albumSongs = ({})
+      albumSongs[albumId] = list
+      done(list)
     })
   }
 
@@ -432,7 +477,8 @@ Item {
   Process {
     id: player
     running: root.configured
-    command: ["mpv", "--idle=yes", "--no-video", "--no-terminal", "--input-ipc-server=" + root.socketPath]
+    // Stream URLs carry the token: refuse HTTPS servers whose certificate doesn't verify, and never hand them to yt-dlp.
+    command: ["mpv", "--idle=yes", "--no-video", "--no-terminal", "--tls-verify=yes", "--ytdl=no", "--input-ipc-server=" + root.socketPath]
     onStarted: connectTimer.restart()
     onExited: {
       ipc.connected = false
@@ -472,8 +518,25 @@ Item {
 
   // --- persistence ---------------------------------------------------------
 
+  // The file holds a reusable token, so it is never readable by anyone else, not even briefly: the JSON goes to
+  // the shell on stdin, mktemp creates the temp file 0600, and mv puts it in place.
   function save() {
-    configFile.setText(JSON.stringify({ server: server, user: user, salt: salt, token: token, excluded: Object.keys(excluded), lofiVibe: lofiVibe }, null, 2) + "\n")
+    if (writer.running) { writer.again = true; return }
+    writer.data = JSON.stringify({ server: server, user: user, salt: salt, token: token, excluded: Object.keys(excluded), lofiVibe: lofiVibe }, null, 2) + "\n"
+    writer.running = true
+  }
+
+  Process {
+    id: writer
+    property string data: ""
+    property bool again: false
+    stdinEnabled: true
+    command: ["sh", "-c", 'umask 077 && mkdir -p "${1%/*}" && t=$(mktemp "$1.XXXXXX") && cat > "$t" && mv -f "$t" "$1"', "sh", root.configPath]
+    onStarted: { write(data); stdinEnabled = false }
+    onExited: {
+      stdinEnabled = true
+      if (again) { again = false; root.save() }
+    }
   }
 
   Timer {
@@ -486,9 +549,7 @@ Item {
     id: configFile
     path: root.configPath
     watchChanges: false
-    atomicWrites: true
     printErrors: false
-    onSaved: Quickshell.execDetached(["chmod", "600", root.configPath])
     onLoaded: {
       var c = {}
       try { c = JSON.parse(text()) } catch (e) {}

@@ -1,0 +1,5 @@
+# Pinned so CI rebuilds lofi/lofi byte for byte (see .github/workflows/lofi.yml).
+[toolchain]
+channel = "1.99.0"
+profile = "minimal"
+targets = ["x86_64-unknown-linux-musl"]

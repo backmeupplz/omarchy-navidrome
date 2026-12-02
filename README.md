@@ -4,16 +4,18 @@
 
 Navidrome (or any Subsonic server) in the Omarchy bar. Browse albums, play an album or a track, shuffle songs from the albums you've checked, or play endless lo-fi hip hop generated on your machine.
 
-- Plays through a headless `mpv`, so media keys and MPRIS work through Omarchy's `mpv-mpris`
+- Plays through a headless `mpv`, so media keys and MPRIS work through Omarchy's `mpv-mpris`. Streams over HTTPS need a certificate that verifies (self-signed servers won't play)
 - The library loads once when the shell starts and stays in memory. Search filters on each keystroke. The list only renders visible rows.
 - Shuffle picks songs evenly at random across the checked albums. It skips recent repeats and queues the next track early so there's no gap. Every album starts checked.
 - The checked albums are mirrored to a playlist called **Shuffle Selection** on the server, updated whenever you check or uncheck an album, so other Subsonic clients can shuffle the same pool. Needs Navidrome (it lists the library with an empty `search3`).
 - Lo-fi: six vibes (Chill, Rainy, Sunny, Late, Jazz, Study), each track generated from scratch by a small Rust renderer (`lofi/`), a port of the generator on [vancouver.borodutch.com](https://vancouver.borodutch.com). A track takes a few seconds to render; the next one renders while the current plays. Tracks are WAVs in `~/.cache/omarchy-navidrome` (the last few are kept).
-- Stores only the salted Subsonic token, never your password, in `~/.config/omarchy/navidrome.json` (mode 600)
+- Stores only the salted Subsonic token, never your password, in `~/.config/omarchy/navidrome.json` (created mode 600)
+- Talks to the server through `curl`, capped at 16 MiB and 30 s per request
 
 ## Requirements
 
 - `mpv` (plays audio; preinstalled on Omarchy)
+- `curl` (preinstalled)
 - `mpv-mpris` (optional, ships with Omarchy) for media keys and the media widget
 
 ## Install
@@ -65,11 +67,13 @@ omarchy-shell navidrome status               # JSON
 
 `node test.js` runs the shuffle-picking check. `cargo test --release` in `lofi/` checks the renderer against the web version's track generator.
 
-`lofi/lofi` is a prebuilt static x86-64 binary so the plugin works without a Rust toolchain. Rebuild it after changing `lofi/src`:
+`lofi/lofi` is a prebuilt static x86-64 (musl) binary so the plugin works without a Rust toolchain. It is built reproducibly: the toolchain is pinned in `lofi/rust-toolchain.toml`, and the [`lofi` workflow](.github/workflows/lofi.yml) rebuilds it from `lofi/src` on every push to GitHub, fails unless the result is byte-for-byte the committed `lofi/lofi` (and `lofi/SHA256SUMS`), then attests its build provenance. To check a copy:
 
 ```bash
-cd lofi && RUSTFLAGS="-C target-feature=+crt-static" cargo build --release && cp target/release/lofi lofi
+gh attestation verify lofi/lofi --repo backmeupplz/omarchy-navidrome
 ```
+
+After changing `lofi/src`, commit the `lofi` artifact of that workflow run as `lofi/lofi` and `lofi/SHA256SUMS`.
  The service has `keepLoaded`, so edits to `Service.qml` need `omarchy restart shell`.
 
 ## License
